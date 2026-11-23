@@ -10,7 +10,7 @@ heavy to read at all (``too_complex``, `cad_engine.complexity`). An empty drawin
 
 from __future__ import annotations
 
-from cad_engine import entity_guard, outputs
+from cad_engine import dxfio, entity_guard, outputs
 from cad_engine.budget import Budget
 from cad_engine.complexity import check_pdf_complexity, total_cost
 from cad_engine.dxf2pdf import check_not_empty, paper_layouts, render_modelspace, sheet_layouts
@@ -137,6 +137,7 @@ def probe_dxf(src: str, *, budget: Budget, meta: dict, light: bool = False) -> N
                 meta["empty_reason"] = empty_reason(scan)
         return
     doc = load_dxf(src)
+    meta["viewports_restored"] = dxfio.viewports_restored
     budget.check()
     meta["entities"] = len(doc.modelspace())
     meta["layers"] = len(doc.layers)

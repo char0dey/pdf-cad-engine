@@ -988,6 +988,94 @@ def build_sheets_only_dxf(out: Path, *, sheets=("A1", "A2"), content: str = "dra
     return out
 
 
+# -- engine 1.7.1: viewports without a status (the browser's DWG converter) --------------------
+VIEWPORT_KINDS = ("stamp", "viewports_only", "three_sheets", "off", "no_id", "single", "empty_view", "autocad")
+#: Model-space regions: the grid the detail viewport looks at, the circles only the «off» viewport sees.
+GRID_CENTRE, CIRCLES_CENTRE = (500.0, 500.0), (5000.0, 5000.0)
+#: On every A3 sheet: the detail viewport and the «off» viewport (paper mm, centre and size).
+DETAIL_VP = ((150.0, 150.0), (200.0, 150.0))
+OFF_VP = ((330.0, 150.0), (100.0, 100.0))
+
+
+def strip_viewport_codes(path: Path, codes=("68",)) -> Path:
+    """Delete the given group codes inside every VIEWPORT entity of an ASCII DXF, in place: with
+    ``68`` the file is what dwgdxf 1.0.5 writes (no status), with ``69`` too there is no id either."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    out, in_viewport = [], False
+    for i in range(0, len(lines) - 1, 2):
+        code, value = lines[i].strip(), lines[i + 1]
+        if code == "0":
+            in_viewport = value.strip() == "VIEWPORT"
+        if in_viewport and code in codes:
+            continue
+        out += [lines[i], value]
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    return path
+
+
+def build_viewport_status_dxf(out: Path, kind: str) -> Path:
+    """Model space with a line grid around `GRID_CENTRE` and circles around `CIRCLES_CENTRE`;
+    A3 sheets (``Sheet``, or ``S1``–``S3``) with the main (sheet) viewport, id 1, that ezdxf's page setup creates. ``kind``:
+
+    - ``stamp``: one sheet with a frame, a title and the detail viewport on the grid;
+    - ``viewports_only``: the detail viewport alone, no entity of the sheet's own;
+    - ``three_sheets``: three ``stamp`` sheets;
+    - ``off``: ``stamp`` plus a viewport on the circles whose flags say it is off;
+    - ``no_id``: ``stamp`` without viewport ids (group 69) as well;
+    - ``single``: a sheet without page setup — no sheet viewport, the detail viewport alone (id ≠ 1);
+    - ``empty_view``: ``stamp`` whose detail viewport looks at an empty part of model space;
+    - ``autocad``: ``off`` with the statuses kept (the off viewport has status 0), as AutoCAD writes it.
+
+    Every kind but ``autocad`` has its viewport statuses (group 68) removed, as dwgdxf writes them."""
+    import ezdxf
+
+    if kind not in VIEWPORT_KINDS:
+        raise ValueError(kind)
+    doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
+    gx, gy = GRID_CENTRE
+    for i in range(11):
+        msp.add_line((gx - 400 + i * 80, gy - 300), (gx - 400 + i * 80, gy + 300))
+        msp.add_line((gx - 400, gy - 300 + i * 60), (gx + 400, gy - 300 + i * 60))
+    cx, cy = CIRCLES_CENTRE
+    for r in (50, 150, 300):
+        msp.add_circle((cx, cy), r)
+
+    def sheet(name: str, *, own: bool = True, setup: bool = True, view=GRID_CENTRE, off: bool = False):
+        layout = doc.layouts.new(name)
+        if setup:
+            layout.page_setup(size=(420, 297), margins=(10, 10, 10, 10), units="mm")
+        if own:
+            layout.add_lwpolyline([(0, 0), (400, 0), (400, 277), (0, 277)], close=True)
+            layout.add_text(f"SHEET {name}", height=6).set_placement((20, 255))
+        (vx, vy), (vw, vh) = DETAIL_VP
+        layout.add_viewport(center=(vx, vy), size=(vw, vh), view_center_point=view, view_height=1000)
+        if off:
+            (ox, oy), (ow, oh) = OFF_VP
+            vp = layout.add_viewport(center=(ox, oy), size=(ow, oh), view_center_point=CIRCLES_CENTRE,
+                                     view_height=800)
+            vp.dxf.flags = (vp.dxf.get("flags") or 0) | 0x20000
+            vp.dxf.status = 0
+        return layout
+
+    if kind == "three_sheets":
+        for name in ("S1", "S2", "S3"):
+            sheet(name)
+    elif kind == "viewports_only":
+        sheet("Sheet", own=False)
+    elif kind == "single":
+        sheet("Sheet", own=False, setup=False)
+    elif kind == "empty_view":
+        sheet("Sheet", view=(20000.0, -20000.0))
+    else:
+        sheet("Sheet", off=kind in ("off", "autocad"))
+    doc.layouts.delete("Layout1")  # ezdxf's default, empty sheet
+    doc.saveas(out)
+    if kind != "autocad":
+        strip_viewport_codes(out, ("68", "69") if kind == "no_id" else ("68",))
+    return out
+
+
 # -- engine 1.7: fill regions and --cut (synthetic logos; no customer files) --------------------
 LOGO_W, LOGO_H = 612.0, 396.0  # pt, 8.5 x 5.5 in
 _KAPPA = 0.5522847498

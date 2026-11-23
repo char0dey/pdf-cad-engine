@@ -12,7 +12,9 @@ drawing size; invisible layers and entities are skipped by the ezdxf frontend.
 ``--layouts`` adds one page per paper-space layout that has content (entities or
 viewports that show model space), in tab order after Model space, each in its own paper
 size (A4 landscape when the layout has none); viewports show model space through their
-clipping window. A layout whose viewports show an empty part of model space comes out as a
+clipping window; viewports written without a status (the browser's DWG converter) get one by id
+(1.7.1, ``dxfio.restore_viewport_status``, meta ``viewports_restored``). A layout whose viewports
+show an empty part of model space comes out as a
 blank sheet (as a CAD program would plot it). When model space has nothing to draw at all
 (1.4) but sheets have entities of their own, the PDF holds those sheets only (``model_blank``).
 
@@ -26,7 +28,7 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING
 
-from cad_engine import entity_guard, outputs
+from cad_engine import dxfio, entity_guard, outputs
 from cad_engine.budget import Budget, Ticker
 from cad_engine.dxfio import check_dxf_signature, extents_mm_factor, load_dxf
 from cad_engine.errors import EngineError, InputError
@@ -288,6 +290,7 @@ def convert(src: str, dst: str, *, budget: Budget, meta: dict, page: str = "auto
     scan = safe_scan(src, budget)
     apply_to_meta(meta, scan)  # findings travel with a refusal too
     doc = load_dxf(src)
+    meta["viewports_restored"] = dxfio.viewports_restored
     msp = doc.modelspace()
     entities = len(msp)
     meta["entities"] = entities

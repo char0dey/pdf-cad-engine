@@ -14,7 +14,7 @@ It runs as a separate process with a small, stable command-line contract.
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt   # exact pins (server installs), OpenCV included
 .venv/bin/pip install -e .                  # or: pip install .
-.venv/bin/python -I -m cad_engine --version # -> 1.7.0
+.venv/bin/python -I -m cad_engine --version # -> 1.7.1
 ```
 
 Development: `.venv/bin/pip install -e '.[dev,raster]'` (pytest, ruff, OpenCV).
@@ -30,7 +30,7 @@ warning `raster_fallback_unavailable` in the meta instead of tracing (see below)
 python -I -m cad_engine <command> --in <file> [--out <file>] [--preview <png>]
                         [--meta <path>] [--budget-ms N] [--tmp <dir>]
                         [pdf2dxf options] [dxf2pdf options] [--light]
-python -I -m cad_engine --version          # prints "1.7.0"
+python -I -m cad_engine --version          # prints "1.7.1"
 cad-engine ...                             # console script, same arguments
 ```
 
@@ -80,7 +80,7 @@ Defaults reproduce engine 1.0. Using them with another command is a usage error 
 |------|--------|
 | `--page auto\|a4\|a3\|a2\|a1` | Paper size of the model-space page (default `auto`: A4, or A3 for drawings over 20 m or 5 000 entities). Fixed sizes: A4 297×210, A3 420×297, A2 594×420, A1 841×594 mm; orientation still follows the extents (portrait drawing → portrait page). Content is fitted with 10 mm margins. |
 | `--colors color\|mono` | `color` (default) keeps the colours (white → black); `mono` draws every entity black on white (ezdxf `ColorPolicy.BLACK`), lineweights kept. |
-| `--layouts` | After the model-space page, one page per paper-space layout in tab order that has content: paper-space entities, or viewports that show model space (status > 0, not the "active" sheet viewport, top views — the rules of the ezdxf frontend), each in its own paper size from the layout's page setup (A4 landscape when it has none). Viewports show model space through their window (clipped). Paper space is drawn 1:1 in mm when it fits the printable area (and fills at least 25 % of it), otherwise fitted to the page. A layout whose viewports look at an empty part of model space becomes a blank sheet (as a CAD program would plot it), so `pages` = 1 + the layouts `probe-dxf` reports. A layout that fails to render is skipped with the warning `layout_skipped:<name>`. An empty model space (no entities, no extents, or only underlays / images / xref inserts) gives (1.4) a PDF of the sheets that draw something of their own — a paper-space entity other than a viewport, with extents — and no model page (`model_blank`); sheets with viewports alone are left out, as they would show the empty model. Without such sheets, or without `--layouts`, an empty model space is refused as before. |
+| `--layouts` | After the model-space page, one page per paper-space layout in tab order that has content: paper-space entities, or viewports that show model space (status > 0, not the "active" sheet viewport, top views — the rules of the ezdxf frontend; 1.7.1: on a layout where no viewport has a status — group 68, which the browser's DWG converter dwgdxf does not write — the sheet viewport, id 1 or else the one that looks at itself, gets 1, the others 2, 3, … by id and an off viewport 0, see `viewports_restored`), each in its own paper size from the layout's page setup (A4 landscape when it has none). Viewports show model space through their window (clipped). Paper space is drawn 1:1 in mm when it fits the printable area (and fills at least 25 % of it), otherwise fitted to the page. A layout whose viewports look at an empty part of model space becomes a blank sheet (as a CAD program would plot it), so `pages` = 1 + the layouts `probe-dxf` reports. A layout that fails to render is skipped with the warning `layout_skipped:<name>`. An empty model space (no entities, no extents, or only underlays / images / xref inserts) gives (1.4) a PDF of the sheets that draw something of their own — a paper-space entity other than a viewport, with extents — and no model page (`model_blank`); sheets with viewports alone are left out, as they would show the empty model. Without such sheets, or without `--layouts`, an empty model space is refused as before. |
 
 **stdout** carries exactly one line: the JSON meta, printed at the end of every run,
 whatever the exit code (except `--version`, which prints the version). Everything else,
@@ -150,7 +150,7 @@ All keys are always present; `null` when not applicable to the command.
 
 | Key | Type | Set by |
 |-----|------|--------|
-| `version` | string | all (`"1.7.0"`) |
+| `version` | string | all (`"1.7.1"`) |
 | `command` | string | all |
 | `pages` | int | `pdf2dxf`, `probe-pdf`, `dxf2pdf` (PDF pages written: 1 + layouts; the layouts alone with `model_blank`) |
 | `entities` | int | `pdf2dxf` (DXF entities written), `dxf2pdf` / `probe-dxf` / `preview-dxf` (model space) |
@@ -182,6 +182,7 @@ All keys are always present; `null` when not applicable to the command.
 | `skipped_entities` | int | DXF commands that loaded the drawing (1.5.2) — entities left out of the drawing because ezdxf raised on them while rendering (an entity seen through two viewports counts twice); `probe-dxf` does not render: 0 |
 | `entity_errors` | object[] \| null | DXF commands that loaded the drawing (1.5.2) — up to 10 different errors the safety net caught, the most frequent first: `{"stage": "extents" \| "render", "type": "SPLINE", "error": "ValueError: invalid order", "where": "ezdxf/acc/bspline.pyx:72 < …", "count": 38}` (`where`: the three innermost traceback frames); also on failure (exit 5) |
 | `model_blank` | bool | `dxf2pdf` (1.3) — `true` when the PDF holds only the paper-space layouts, no model page: model space has entities but none visible, or (1.4) nothing to draw at all (`page_size_mm` is then the first layout's) |
+| `viewports_restored` | int | `dxf2pdf`, `probe-dxf` (1.7.1) — paper-space viewports that had no status (group 68) and got one by id (see `--layouts`); 0 when every layout's viewports have a status; `probe-dxf --light` does not load the drawing: null |
 | `warnings` | string[] | all — `[]` or e.g. `"raster_fallback_unavailable"`, `"layout_skipped:<name>"` |
 | `ms` | int | all — wall time since start |
 | `code`, `message` | string | on failure (exit ≠ 0) |

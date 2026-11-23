@@ -21,6 +21,12 @@ BINARY_DXF_SENTINEL = b"AutoCAD Binary DXF\r\n\x1a\x00"
 _DWG_SIGNATURE = re.compile(rb"^AC(?:10\d\d|\d\.\d\d)")
 # An ASCII DXF has a "0 / SECTION" group pair near the start (after optional 999 comments).
 _ASCII_SECTION = re.compile(rb"(?m)^[ \t]*0[ \t]*\r?\n[ \t]*SECTION[ \t]*\r?$")
+# VIEWPORT group 90 bit «Turns the viewport off» (DXF reference, AcDbViewport status flags).
+VIEWPORT_OFF = 0x20000
+
+#: How many viewports `restore_viewport_status` gave a status in the drawing `load_dxf` read last
+#: (meta ``viewports_restored``); reset by `load_dxf`.
+viewports_restored = 0
 
 
 def sniff(head: bytes) -> str | None:
@@ -100,17 +106,76 @@ def drop_broken_block_refs(doc: Drawing) -> int:
     return len(broken)
 
 
+def _shows_itself(vp) -> bool:
+    """The paper-space «sheet» viewport looks at itself: view centre = viewport centre and view
+    height = viewport height (scale 1). AutoCAD's overall viewport and ezdxf's main one do."""
+    height, view_height = vp.dxf.get("height"), vp.dxf.get("view_height")
+    centre, view_centre = vp.dxf.get("center"), vp.dxf.get("view_center_point")
+    if not height or view_height is None or centre is None or view_centre is None:
+        return False
+    tol = 1e-6 * abs(height)
+    return (abs(view_height - height) <= tol and abs(centre[0] - view_centre[0]) <= tol
+            and abs(centre[1] - view_centre[1]) <= tol)
+
+
+def restore_viewport_status(doc: Drawing) -> int:
+    """Give a status (group 68) to the viewports of every paper-space layout where none has one;
+    returns how many viewports got one. The browser's DWG converter (dwgdxf 1.0.5 / ACadSharp 3.4.9)
+    writes VIEWPORT without 68 (it writes the id, 69); ezdxf reads the missing status as 0, and its
+    frontend (like `dxf2pdf.drawn_viewports`) draws only status > 0, so no sheet of a DWG showed its
+    viewports: PROD 2026-11-23, dwg-to-pdf, a title-block sheet came out as an empty frame.
+
+    Per layout, only when no viewport has a status (a file that writes it is left alone): the sheet
+    viewport — id 1, else the one that looks at itself (`_shows_itself`), else none — gets 1; the
+    rest, by id (without an id in file order), get 2, 3, …, except a viewport whose flags say it is
+    off (`VIEWPORT_OFF`), which gets 0 and is not drawn."""
+    restored = 0
+    for layout in doc.layouts:
+        if layout.is_modelspace:
+            continue
+        viewports = [e for e in layout if e.dxftype() == "VIEWPORT"]
+        if not viewports or any(vp.dxf.get("status") is not None for vp in viewports):
+            continue
+        sheet = next((vp for vp in viewports if vp.dxf.get("id") == 1), None)
+        if sheet is None:
+            sheet = next((vp for vp in viewports if _shows_itself(vp)), None)
+        rest = [vp for vp in viewports if vp is not sheet]
+        # sorted() is stable: viewports without an id keep their file order, after the numbered ones
+        rest = sorted(rest, key=lambda vp: (vp.dxf.get("id") is None, vp.dxf.get("id") or 0))
+        if sheet is not None:
+            sheet.dxf.status = 1
+        status = 2
+        for vp in rest:
+            if (vp.dxf.get("flags") or 0) & VIEWPORT_OFF:
+                vp.dxf.status = 0
+            else:
+                vp.dxf.status = status
+                status += 1
+        restored += len(viewports)
+    if restored:
+        print(f"cad-engine: {restored} viewport(s) had no status (code 68); restored by id",
+              file=sys.stderr)
+    return restored
+
+
+def _restore_viewports(doc: Drawing) -> None:
+    global viewports_restored
+    viewports_restored = restore_viewport_status(doc)
+
 def load_dxf(path: str) -> Drawing:
     """Load a DXF (ASCII or binary); damaged files go through ezdxf.recover. Block references that
-    point at no block are dropped either way (``drop_broken_block_refs``). The engine's ezdxf fixes
+    point at no block are dropped and viewports without a status get one either way
+    (``drop_broken_block_refs``, ``restore_viewport_status``). The engine's ezdxf fixes
     (``ezdxf_fixes``) are installed here, before anything reads the drawing, and the safety net's
     log (``entity_guard``) starts afresh for this drawing."""
     import ezdxf
 
     from cad_engine import entity_guard, ezdxf_fixes
 
+    global viewports_restored
     ezdxf_fixes.apply()
     entity_guard.reset()
+    viewports_restored = 0
     kind = check_dxf_signature(path)
     try:
         doc = ezdxf.readfile(path)
@@ -120,6 +185,7 @@ def load_dxf(path: str) -> Drawing:
         print(f"cad-engine: DXF read failed ({type(exc).__name__}: {exc}); trying recover", file=sys.stderr)
         return _recover_dxf(path, kind)
     drop_broken_block_refs(doc)
+    _restore_viewports(doc)
     return doc
 
 
@@ -151,6 +217,7 @@ def _recover_dxf(path: str, kind: str) -> Drawing:
             file=sys.stderr,
         )
         drop_broken_block_refs(doc)  # normally nothing left after the audit; cheap insurance
+        _restore_viewports(doc)
         return doc
     raise InputError("unsupported_input", "the DXF file is damaged and cannot be read") from last_exc
 

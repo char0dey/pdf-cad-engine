@@ -132,6 +132,7 @@ def new_meta() -> dict:
         "skipped_entities": None,
         "entity_errors": None,
         "model_blank": None,
+        "viewports_restored": None,
         "warnings": [],
         "ms": None,
         "code": None,
