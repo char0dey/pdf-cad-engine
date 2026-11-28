@@ -42,6 +42,7 @@ from ezdxf.math import BoundingBox2d
 from ezdxf.path import Command
 
 from cad_engine.far_objects import FarTrim, trim_far_parts
+from cad_engine.text_encoding import pdf_layer_name
 
 #: Paths per content stream; small enough to keep appends cheap, few streams per page.
 CHUNK_PATHS = 500
@@ -127,6 +128,12 @@ class FastRenderBackend(PyMuPdfRenderBackend):
             return names[oc]
 
         self.page._get_optional_content = cached  # per page instance: Shape.finish calls it
+
+    def get_optional_content_group(self, layer_name: str) -> int:
+        """The layer's PDF optional-content group, named so PyMuPDF can write it (1.7.2): characters
+        the DXF reader could not decode (surrogates) become U+FFFD instead of a ``TypeError`` in
+        ``add_ocg`` (``text_encoding.pdf_layer_name``)."""
+        return super().get_optional_content_group(pdf_layer_name(layer_name))
 
     # -- chunked content ------------------------------------------------------------------
     def _path_done(self) -> None:

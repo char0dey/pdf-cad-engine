@@ -124,6 +124,10 @@ def _unique(names) -> list[str]:
 
 
 def _ascii_encoding(path: str) -> str:
+    from cad_engine import text_encoding
+
+    if text_encoding.decide(path):  # a pre-R2007 DXF in UTF-8 (1.7.2): names as load_dxf reads them
+        return "utf-8-sig"
     try:
         from ezdxf.filemanagement import dxf_file_info
 

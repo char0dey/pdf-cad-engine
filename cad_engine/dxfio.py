@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import re
 import sys
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from cad_engine.errors import InputError
@@ -167,30 +168,59 @@ def load_dxf(path: str) -> Drawing:
     point at no block are dropped and viewports without a status get one either way
     (``drop_broken_block_refs``, ``restore_viewport_status``). The engine's ezdxf fixes
     (``ezdxf_fixes``) are installed here, before anything reads the drawing, and the safety net's
-    log (``entity_guard``) starts afresh for this drawing."""
+    log (``entity_guard``) starts afresh for this drawing. A text DXF before R2007 whose text is
+    UTF-8 is read as UTF-8 (``text_encoding.legacy_utf8``, 1.7.2)."""
     import ezdxf
 
-    from cad_engine import entity_guard, ezdxf_fixes
+    from cad_engine import entity_guard, ezdxf_fixes, text_encoding
 
     global viewports_restored
     ezdxf_fixes.apply()
     entity_guard.reset()
+    text_encoding.reset()
     viewports_restored = 0
     kind = check_dxf_signature(path)
+    utf8 = text_encoding.decide(path)
     try:
-        doc = ezdxf.readfile(path)
+        doc = ezdxf.readfile(path, encoding="utf-8") if utf8 else ezdxf.readfile(path)
     except MemoryError:
         raise
     except Exception as exc:  # any parse failure gets a recovery attempt
         print(f"cad-engine: DXF read failed ({type(exc).__name__}: {exc}); trying recover", file=sys.stderr)
-        return _recover_dxf(path, kind)
+        return _recover_dxf(path, kind, utf8)
     drop_broken_block_refs(doc)
     _restore_viewports(doc)
     return doc
 
 
-def _recover_dxf(path: str, kind: str) -> Drawing:
-    """``ezdxf.recover`` (its audit drops broken block references too), after closing a truncated file."""
+@contextmanager
+def _recover_as_utf8(utf8: bool):
+    """``ezdxf.recover`` has no encoding argument: it takes the encoding from ``$ACADVER`` /
+    ``$DWGCODEPAGE`` (``recover.detect_encoding``). For a pre-R2007 DXF in UTF-8 that function
+    answers ``utf8`` while the block runs. The stock detector still reads the stream up to the header
+    variables, as before: the stream is one branch of an ``itertools.tee``, and a branch left unread
+    would keep every tag of the file in memory."""
+    if not utf8:
+        yield
+        return
+    from ezdxf import recover
+
+    stock = recover.detect_encoding
+
+    def detect_encoding(tags):
+        stock(tags)
+        return "utf8"
+
+    recover.detect_encoding = detect_encoding
+    try:
+        yield
+    finally:
+        recover.detect_encoding = stock
+
+
+def _recover_dxf(path: str, kind: str, utf8: bool = False) -> Drawing:
+    """``ezdxf.recover`` (its audit drops broken block references too), after closing a truncated file;
+    in UTF-8 when `load_dxf` decided so (`_recover_as_utf8`)."""
     from ezdxf import recover
 
     attempts = []
@@ -204,7 +234,8 @@ def _recover_dxf(path: str, kind: str) -> Drawing:
     last_exc: Exception | None = None
     for label, attempt in attempts:
         try:
-            doc, auditor = attempt()
+            with _recover_as_utf8(utf8):
+                doc, auditor = attempt()
         except MemoryError:
             raise
         except Exception as exc:

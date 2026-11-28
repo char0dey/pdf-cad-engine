@@ -14,7 +14,7 @@ It runs as a separate process with a small, stable command-line contract.
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt   # exact pins (server installs), OpenCV included
 .venv/bin/pip install -e .                  # or: pip install .
-.venv/bin/python -I -m cad_engine --version # -> 1.7.1
+.venv/bin/python -I -m cad_engine --version # -> 1.7.2
 ```
 
 Development: `.venv/bin/pip install -e '.[dev,raster]'` (pytest, ruff, OpenCV).
@@ -30,7 +30,7 @@ warning `raster_fallback_unavailable` in the meta instead of tracing (see below)
 python -I -m cad_engine <command> --in <file> [--out <file>] [--preview <png>]
                         [--meta <path>] [--budget-ms N] [--tmp <dir>]
                         [pdf2dxf options] [dxf2pdf options] [--light]
-python -I -m cad_engine --version          # prints "1.7.1"
+python -I -m cad_engine --version          # prints "1.7.2"
 cad-engine ...                             # console script, same arguments
 ```
 
@@ -150,7 +150,7 @@ All keys are always present; `null` when not applicable to the command.
 
 | Key | Type | Set by |
 |-----|------|--------|
-| `version` | string | all (`"1.7.1"`) |
+| `version` | string | all (`"1.7.2"`) |
 | `command` | string | all |
 | `pages` | int | `pdf2dxf`, `probe-pdf`, `dxf2pdf` (PDF pages written: 1 + layouts; the layouts alone with `model_blank`) |
 | `entities` | int | `pdf2dxf` (DXF entities written), `dxf2pdf` / `probe-dxf` / `preview-dxf` (model space) |
@@ -183,6 +183,8 @@ All keys are always present; `null` when not applicable to the command.
 | `entity_errors` | object[] \| null | DXF commands that loaded the drawing (1.5.2) — up to 10 different errors the safety net caught, the most frequent first: `{"stage": "extents" \| "render", "type": "SPLINE", "error": "ValueError: invalid order", "where": "ezdxf/acc/bspline.pyx:72 < …", "count": 38}` (`where`: the three innermost traceback frames); also on failure (exit 5) |
 | `model_blank` | bool | `dxf2pdf` (1.3) — `true` when the PDF holds only the paper-space layouts, no model page: model space has entities but none visible, or (1.4) nothing to draw at all (`page_size_mm` is then the first layout's) |
 | `viewports_restored` | int | `dxf2pdf`, `probe-dxf` (1.7.1) — paper-space viewports that had no status (group 68) and got one by id (see `--layouts`); 0 when every layout's viewports have a status; `probe-dxf --light` does not load the drawing: null |
+| `utf8_legacy_text` | bool | DXF commands (1.7.2) — `true` when the file is a text DXF before R2007 (or without `$ACADVER`) whose non-ASCII bytes are all valid UTF-8 and was therefore read as UTF-8, not by `$DWGCODEPAGE` (see «Text encoding»); `false` otherwise; null for the PDF commands |
+| `layer_names_replaced` | int | `dxf2pdf`, `preview-dxf` (1.7.2) — layers whose PDF layer name had characters the reader could not decode, written as U+FFFD; 0 normally; null for the other commands |
 | `warnings` | string[] | all — `[]` or e.g. `"raster_fallback_unavailable"`, `"layout_skipped:<name>"` |
 | `ms` | int | all — wall time since start |
 | `code`, `message` | string | on failure (exit ≠ 0) |
@@ -255,6 +257,19 @@ and line segments (hatch patterns) are written as `m` / `l` operators with 0.001
 precision instead of one `Shape.draw_line` call each — drawings with tens of thousands of
 paths or millions of hatch segments render 4–7 times faster.
 
+**Text encoding** (1.7.2, `cad_engine/text_encoding.py`). A DXF before R2007 declares its text
+encoding with `$DWGCODEPAGE` (`ANSI_1252` …), and ezdxf decodes it so. The browser's DWG converter
+of the PDFConvert site (dwgdxf 1.0.5 / ACadSharp 3.4.9) writes every DXF in UTF-8 but keeps the
+DWG's version and code page, so a DWG R2000/R2004 with non-ASCII text read as mojibake
+(`Größe` → `GrÃ¶ÃŸe`), and a byte the code page does not define became a surrogate that failed
+the PDF layer (`TypeError` in PyMuPDF `add_ocg`, exit 5). A text DXF before R2007 (or without
+`$ACADVER`) whose non-ASCII bytes are all valid UTF-8 (strict decoder over the whole file, a
+sequence cut off at the very end allowed) is read as UTF-8 — by `load_dxf`, its `ezdxf.recover`
+fallback and the content scan; text in a real single-byte code page is practically never valid
+UTF-8 and keeps the old path (meta `utf8_legacy_text`). Whatever the encoding, a layer name with
+characters that could not be decoded gets U+FFFD for them in the PDF layer name and the drawing
+renders (meta `layer_names_replaced`). Files mixing encodings are read by `$DWGCODEPAGE` as before.
+
 ## Limits and environment
 
 - 50 PDF pages, 500 000 DXF entities, default budget 90 s.
@@ -304,7 +319,9 @@ of [bjnortier/dxf](https://github.com/bjnortier/dxf) (MIT); `AecObjects.dxf` —
 `samples/aec_objects/AecObjects.dwg` of [ACadSharp](https://github.com/DomCR/ACadSharp) (MIT,
 Copyright (c) 2021 Albert Domenech, notice in `tests/fixtures/LICENSE-ACadSharp.txt`) converted to DXF by ACadSharp 3.4.9 (as the PDFConvert
 site does in the browser); `host_xref.dxf` — a generated DWG with one xref (`plan.dwg`),
-converted the same way. Every PDF the tests use
+converted the same way; `dwgdxf-r2000-utf8.dxf` — a generated DWG R2000 with non-ASCII layer names and text (LibreDWG
+`dxf2dwg` from `make_sample.build_encoding_dxf(…, "cp1252")`), converted the same way: AC1015 with
+`$DWGCODEPAGE ansi_1252`, text in UTF-8 (engine 1.7.2). Every PDF the tests use
 (forms, scans, layered and rotated pages, circles/arcs, fills, dashed runs, duplicates,
 scale, scanned drawing, mixed vector + scan) and the DXF with paper-space layouts are
 generated at test time with PyMuPDF / ezdxf.

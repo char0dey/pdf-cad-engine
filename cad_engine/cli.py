@@ -24,7 +24,7 @@ import tempfile
 import time
 import traceback
 
-from cad_engine import __version__, entity_guard, outputs
+from cad_engine import __version__, entity_guard, outputs, text_encoding
 from cad_engine.budget import Budget
 from cad_engine.errors import (
     EXIT_BUDGET,
@@ -41,6 +41,8 @@ from cad_engine.errors import (
 
 COMMANDS = ("pdf2dxf", "dxf2pdf", "probe-pdf", "probe-dxf", "preview-dxf")
 NEEDS_OUT = frozenset({"pdf2dxf", "dxf2pdf", "preview-dxf"})
+#: Commands that draw a DXF into PDF layers (meta ``layer_names_replaced``).
+RENDERS_DXF = frozenset({"dxf2pdf", "preview-dxf"})
 PDF2DXF_FLAGS = ("arcs", "hatch_fills", "linetypes", "merge", "raster_fallback", "scale", "units", "cut")
 DXF2PDF_FLAGS = ("page", "colors", "layouts")
 PROBE_DXF_FLAGS = ("light",)
@@ -133,6 +135,8 @@ def new_meta() -> dict:
         "entity_errors": None,
         "model_blank": None,
         "viewports_restored": None,
+        "utf8_legacy_text": None,
+        "layer_names_replaced": None,
         "warnings": [],
         "ms": None,
         "code": None,
@@ -268,6 +272,7 @@ def _run(argv: list[str], started: float, meta: dict, state: dict) -> int:
     """Parse, set limits, run the command. Returns the exit code."""
     budget: Budget | None = None
     entity_guard.clear()
+    text_encoding.reset()
     try:
         args = build_parser().parse_args(argv)
         state["args"] = args
@@ -306,6 +311,10 @@ def _run(argv: list[str], started: float, meta: dict, state: dict) -> int:
         if entity_guard.LOG.active:  # a DXF was loaded: what the safety net left out (1.5.2), failures too
             meta["skipped_entities"] = entity_guard.LOG.count("render")
             meta["entity_errors"] = entity_guard.LOG.to_meta()
+        if text_encoding.utf8_text is not None:  # a DXF was read (1.7.2), failures too
+            meta["utf8_legacy_text"] = text_encoding.utf8_text
+            if meta["command"] in RENDERS_DXF:
+                meta["layer_names_replaced"] = text_encoding.layer_names_replaced()
 
 
 def _emit(stream, meta: dict, meta_path: str | None) -> None:

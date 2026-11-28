@@ -444,6 +444,104 @@ def truncate_file(src: Path, out: Path, ratio: float) -> Path:
     return out
 
 
+#: Text-encoding samples (engine 1.7.2, change cad-dxf-encoding). The browser's DWG converter
+#: (dwgdxf / ACadSharp) writes every DXF in UTF-8 but keeps the DWG's version and code page, so a
+#: DWG R2000 becomes an AC1015 DXF with ``$DWGCODEPAGE ANSI_1252`` and UTF-8 bytes (``utf8``).
+ENCODING_KINDS = ("cp1252", "utf8", "ascii", "no_header", "cyrillic", "mixed", "r2010_cp1251_layer",
+                  "truncated", "xref")
+#: The names and the text of the non-ASCII samples; ``ÁNH`` holds a byte (0x81) cp1252 does not define.
+ENCODING_LAYERS = ("Wände", "ÁNH")
+ENCODING_TEXT = "Größe Ø20 °C"
+CYRILLIC_LAYERS = ("Шар_А", "ВИСОТИ")  # ВИСОТИ: «И» in UTF-8 holds 0x98, which cp1251 does not define
+CYRILLIC_TEXT = "Нижній план"
+XREF_NAME = "Grundriß"
+
+
+def _encoding_drawing(version: str, codepage: str, layers, text: str, *, lines: int = 0):
+    import ezdxf
+    from ezdxf.tools.codepage import toencoding
+
+    doc = ezdxf.new(version)
+    doc.encoding = toencoding(codepage)  # ezdxf writes $DWGCODEPAGE from the document's encoding
+    msp = doc.modelspace()
+    for i, name in enumerate(layers):
+        doc.layers.add(name, color=i + 1)
+        msp.add_line((0, i * 40), (200, i * 40 + 60), dxfattribs={"layer": name})
+    msp.add_text(text, height=8, dxfattribs={"layer": layers[0]}).set_placement((10, 100))
+    for i in range(lines):
+        msp.add_line((0, 200 + i), (200, 200 + i), dxfattribs={"layer": layers[-1]})
+    return doc
+
+
+def _transcode(path: Path, codec: str) -> Path:
+    """What dwgdxf does: the same characters, written as UTF-8 under the original header."""
+    path.write_bytes(path.read_bytes().decode(codec).encode("utf-8"))
+    return path
+
+
+def build_encoding_dxf(out: Path, kind: str) -> Path:
+    """One DXF per `ENCODING_KINDS` entry:
+
+    - ``cp1252``: a genuine AC1015 DXF in cp1252 (also the source of the DWG fixture);
+    - ``utf8``: the same drawing as dwgdxf writes it (AC1015, ``ANSI_1252``, UTF-8 bytes);
+    - ``ascii``: AC1015 with ASCII names and text only;
+    - ``no_header``: an ENTITIES-only DXF (no ``$ACADVER`` / ``$DWGCODEPAGE``) in UTF-8;
+    - ``cyrillic``: AC1018 with ``ANSI_1251`` and Cyrillic names and text in UTF-8;
+    - ``mixed``: ``utf8`` plus one TEXT written in cp1252 (``café``), so the file is not valid UTF-8;
+    - ``r2010_cp1251_layer``: AC1024 (UTF-8 by definition) whose layer name is cp1251 bytes;
+    - ``truncated``: ``utf8`` with many lines, cut inside ENTITIES (the reader has to recover it);
+    - ``xref``: AC1015 / ``ANSI_1252`` in UTF-8 that references the missing drawing ``Grundriß.dwg``.
+    """
+    import ezdxf
+
+    if kind == "cp1252":
+        _encoding_drawing("R2000", "ANSI_1252", ENCODING_LAYERS, ENCODING_TEXT).saveas(out, encoding="cp1252")
+    elif kind == "utf8":
+        build_encoding_dxf(out, "cp1252")
+        _transcode(out, "cp1252")
+    elif kind == "ascii":
+        _encoding_drawing("R2000", "ANSI_1252", ("WALLS", "DOORS"), "Size 20 C").saveas(out, encoding="cp1252")
+    elif kind == "no_header":
+        layer = ENCODING_LAYERS[0]
+        tags = ["0", "SECTION", "2", "ENTITIES",
+                "0", "LINE", "8", layer, "10", "0", "20", "0", "11", "200", "21", "60",
+                "0", "TEXT", "8", layer, "10", "10", "20", "100", "40", "8", "1", ENCODING_TEXT,
+                "0", "ENDSEC", "0", "EOF"]
+        out.write_bytes(("\n".join(tags) + "\n").encode("utf-8"))
+    elif kind == "cyrillic":
+        _encoding_drawing("R2004", "ANSI_1251", CYRILLIC_LAYERS, CYRILLIC_TEXT).saveas(out, encoding="cp1251")
+        _transcode(out, "cp1251")
+    elif kind == "mixed":
+        doc = _encoding_drawing("R2000", "ANSI_1252", ENCODING_LAYERS, ENCODING_TEXT)
+        doc.modelspace().add_text("MIXEDPLACEHOLDER", height=8).set_placement((10, 150))
+        doc.saveas(out, encoding="cp1252")
+        _transcode(out, "cp1252")
+        out.write_bytes(out.read_bytes().replace(b"MIXEDPLACEHOLDER", "café".encode("cp1252")))
+    elif kind == "r2010_cp1251_layer":
+        doc = _encoding_drawing("R2010", "ANSI_1252", ("LAYERPLACEHOLDER",), "TEXT ON THE LAYER")
+        doc.saveas(out)
+        out.write_bytes(out.read_bytes().replace(b"LAYERPLACEHOLDER", "Шар_1".encode("cp1251")))
+    elif kind == "truncated":
+        doc = _encoding_drawing("R2000", "ANSI_1252", ENCODING_LAYERS, ENCODING_TEXT, lines=400)
+        doc.saveas(out, encoding="cp1252")
+        _transcode(out, "cp1252")
+        data = out.read_bytes()
+        entities = data.index(b"ENTITIES")
+        end = data.index(b"ENDSEC", entities)
+        out.write_bytes(data[: entities + (end - entities) * 3 // 4])
+    elif kind == "xref":
+        doc = ezdxf.new("R2000")  # ANSI_1252
+        msp = doc.modelspace()
+        msp.add_line((0, 0), (200, 60))
+        doc.add_xref_def(f"{XREF_NAME}.dwg", XREF_NAME)
+        msp.add_blockref(XREF_NAME, (100, 0))
+        doc.saveas(out, encoding="cp1252")
+        _transcode(out, "cp1252")
+    else:
+        raise ValueError(kind)
+    return out
+
+
 # -- PDF ----------------------------------------------------------------------------------
 def build_three_page_pdf(out: Path) -> Path:
     """3 A4 pages with the same geometry in red / green / blue, plus a page label."""

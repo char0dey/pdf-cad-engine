@@ -186,6 +186,26 @@ def mleader_dxf(gen):
 
 
 @pytest.fixture(scope="session")
+def encoding_dxf(gen):
+    """``encoding_dxf(kind)`` → path of ``make_sample.build_encoding_dxf`` for that kind, built once
+    (engine 1.7.2, change cad-dxf-encoding)."""
+    cache: dict[str, Path] = {}
+
+    def build(kind: str) -> Path:
+        if kind not in cache:
+            cache[kind] = make_sample.build_encoding_dxf(gen / f"encoding_{kind}.dxf", kind)
+        return cache[kind]
+
+    return build
+
+
+@pytest.fixture(scope="session")
+def dwgdxf_utf8_dxf() -> Path:
+    """The browser converter's output for a DWG R2000 with non-ASCII names (AC1015, ``ansi_1252``, UTF-8)."""
+    return FIXTURES / "dwgdxf-r2000-utf8.dxf"
+
+
+@pytest.fixture(scope="session")
 def white_dxf(gen) -> Path:
     return make_sample.build_white_dxf(gen / "white.dxf")
 
