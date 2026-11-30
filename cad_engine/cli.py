@@ -135,6 +135,7 @@ def new_meta() -> dict:
         "entity_errors": None,
         "model_blank": None,
         "viewports_restored": None,
+        "layout_viewports": None,
         "utf8_legacy_text": None,
         "layer_names_replaced": None,
         "warnings": [],

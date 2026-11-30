@@ -28,7 +28,7 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING
 
-from cad_engine import dxfio, entity_guard, outputs
+from cad_engine import dxfio, entity_guard, outputs, viewport_cull
 from cad_engine.budget import Budget, Ticker
 from cad_engine.dxfio import check_dxf_signature, extents_mm_factor, load_dxf
 from cad_engine.errors import EngineError, InputError
@@ -84,7 +84,7 @@ def _model_extents(doc: Drawing, scan: ScanResult | None) -> tuple[float, float]
         raise InputError(code, f"{detail} (no entities in model space)")
     if scan is not None and scan.model_nothing_to_draw and scan.ms_entities == len(msp):
         raise InputError(code, f"{detail} (only external references in model space)")
-    ext = entity_guard.extents(msp)
+    ext = viewport_cull.model_extents(doc)  # the boxes the viewports are culled by (1.8.0)
     if not ext.has_data:
         _fail_if_skipped("extents")
         raise InputError(code, f"{detail} (nothing to draw in model space)")
@@ -165,7 +165,9 @@ def render_layout(doc: Drawing, layout, budget: Budget, colors: str = "color") -
     recording replays into the faster PDF output of `cad_engine.pdf_backend`. Hatch patterns
     are capped (`cad_engine.hatch_limit`); ``backend.simplified_hatches`` says how many hatches
     of this layout were drawn as outlines. Parts far from the drawing are left out (1.5,
-    `cad_engine.far_objects`); ``backend.far`` says how many and the extents of the rest."""
+    `cad_engine.far_objects`); ``backend.far`` says how many and the extents of the rest.
+    A viewport of a sheet draws only the part of model space it shows (1.8.0,
+    `cad_engine.viewport_cull`)."""
     from ezdxf.addons.drawing import RenderContext
 
     from cad_engine.hatch_limit import EngineFrontend
@@ -173,7 +175,10 @@ def render_layout(doc: Drawing, layout, budget: Budget, colors: str = "color") -
 
     ctx = RenderContext(doc)
     backend = FastPdfBackend()
-    frontend = EngineFrontend(ctx, backend, config=_configuration(colors), tick=budget.check)
+    # model space has no viewports to cull: its render stays as it was
+    cache = None if layout.is_modelspace else viewport_cull.cache_for(doc)
+    frontend = EngineFrontend(ctx, backend, config=_configuration(colors), tick=budget.check,
+                              bbox_cache=cache)
     frontend.push_property_override_function(_white_to_black)
     ticker = Ticker(budget, every=200)
 

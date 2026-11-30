@@ -169,13 +169,16 @@ def load_dxf(path: str) -> Drawing:
     (``drop_broken_block_refs``, ``restore_viewport_status``). The engine's ezdxf fixes
     (``ezdxf_fixes``) are installed here, before anything reads the drawing, and the safety net's
     log (``entity_guard``) starts afresh for this drawing. A text DXF before R2007 whose text is
-    UTF-8 is read as UTF-8 (``text_encoding.legacy_utf8``, 1.7.2)."""
+    UTF-8 is read as UTF-8 (``text_encoding.legacy_utf8``, 1.7.2). The viewport filter of ezdxf
+    gets its margin and the culling boxes start afresh (``viewport_cull``, 1.8.0)."""
     import ezdxf
 
-    from cad_engine import entity_guard, ezdxf_fixes, text_encoding
+    from cad_engine import entity_guard, ezdxf_fixes, text_encoding, viewport_cull
 
     global viewports_restored
     ezdxf_fixes.apply()
+    viewport_cull.install()
+    viewport_cull.reset()
     entity_guard.reset()
     text_encoding.reset()
     viewports_restored = 0

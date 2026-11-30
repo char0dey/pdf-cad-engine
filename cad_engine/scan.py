@@ -20,6 +20,15 @@ model-space entities as ezdxf counts them (``ms_entities``) and those that draw 
 for paper space (1.4: ``ps_entities`` / ``ps_drawable``, viewports not counted): entities of the
 active layout in ENTITIES with group 67 = 1, those of the other layouts in ``*Paper_Space…``
 blocks. A drawing has nothing to draw only when neither space has anything drawable.
+
+``layout_viewports`` (1.8.0, change cad-viewport-culling) counts the sheet viewports that show
+model space — each one draws model space again, so the service weighs them when it decides
+between a synchronous and a background run. Per sheet, as the renderer draws them: when some
+viewport of the sheet has a status (group 68), those with a status > 0 except the first one with
+status 1 (the sheet itself); when none has (the browser's DWG converter), the ones not flagged off,
+except the sheet viewport — id 1, else the one that looks at itself (`dxfio.restore_viewport_status`);
+top views only. A viewport in ENTITIES belongs where its owner (330) says, as ezdxf reads it (some
+writers leave out group 67 there); one owned by model space is not counted.
 """
 
 from __future__ import annotations
@@ -30,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import PureWindowsPath
 
 from cad_engine.budget import Budget
-from cad_engine.dxfio import sniff_file
+from cad_engine.dxfio import VIEWPORT_OFF, sniff_file
 
 UNDERLAY_ENTITIES = frozenset({"PDFUNDERLAY", "DWFUNDERLAY", "DGNUNDERLAY"})
 UNDERLAY_DEFINITIONS = frozenset({"PDFDEFINITION", "DWFDEFINITION", "DGNDEFINITION"})
@@ -48,10 +57,12 @@ TICK_EVERY = 50_000  # records between budget checks
 
 #: Group codes kept per record type (everything else is skipped without a look).
 _CLASS_CODES = frozenset({1, 281})
-_BLOCK_CODES = frozenset({1, 2, 70})
+_BLOCK_CODES = frozenset({1, 2, 70, 330})
 _ENTITY_CODES = frozenset({67})
 _INSERT_CODES = frozenset({2, 67})
 _REFERENCE_CODES = frozenset({67, 340})
+#: paper space, centre, height, view centre, view direction, view height, status, id, flags, owner
+_VIEWPORT_CODES = frozenset({67, 10, 20, 41, 12, 22, 16, 26, 36, 45, 68, 69, 90, 330})
 _DEFINITION_CODES = frozenset({1, 5})
 _SECTION_CODES = frozenset({2})
 
@@ -67,6 +78,8 @@ class ScanResult:
     #: Paper space (all layouts), counted like model space; viewports are not counted (1.4).
     ps_entities: int = 0
     ps_drawable: int = 0
+    #: Sheet viewports that show model space (1.8.0), see the module docstring.
+    layout_viewports: int = 0
     #: The scan reached EOF; a cut-off file still reports what was found, but its counts
     #: are not used to call the drawing empty.
     complete: bool = False
@@ -111,6 +124,54 @@ def _int(value) -> int:
         return int(str(value).strip() or 0)
     except ValueError:
         return 0
+
+
+def _float(value) -> float | None:
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _shows_itself(vp: dict) -> bool:
+    """`dxfio._shows_itself` on the raw groups: view centre = centre, view height = height."""
+    height, view_height = _float(vp.get(41)), _float(vp.get(45))
+    centre = (_float(vp.get(10)), _float(vp.get(20)))
+    view = (_float(vp.get(12)), _float(vp.get(22)))
+    if not height or view_height is None or None in centre or None in view:
+        return False
+    tol = 1e-6 * abs(height)
+    return (abs(view_height - height) <= tol and abs(centre[0] - view[0]) <= tol
+            and abs(centre[1] - view[1]) <= tol)
+
+
+def _top_view(vp: dict) -> bool:
+    """``Viewport.is_top_view``: the view direction (16/26/36, default +Z) is +Z."""
+    x, y, z = (_float(vp.get(code)) for code in (16, 26, 36))
+    if x is None and y is None and z is None:
+        return True
+    x, y, z = x or 0.0, y or 0.0, z or 0.0
+    length = (x * x + y * y + z * z) ** 0.5
+    if length == 0:
+        return True
+    return abs(x / length) <= 1e-9 and abs(y / length) <= 1e-9 and abs(z / length - 1) <= 1e-9
+
+
+def drawn_sheet_viewports(viewports: list[dict]) -> int:
+    """How many viewports of one sheet show model space (see the module docstring), in the order
+    and by the rules of `dxf2pdf.drawn_viewports` after `dxfio.restore_viewport_status`."""
+    if any(vp.get(68) is not None for vp in viewports):
+        # a file that writes statuses: a missing one reads as 0, ezdxf draws > 0 but the first 1
+        status = [_int(vp[68]) if vp.get(68) is not None else 0 for vp in viewports]
+        drawn = [i for i in sorted(range(len(viewports)), key=status.__getitem__) if status[i] > 0]
+        if drawn and status[drawn[0]] == 1:
+            drawn.pop(0)
+    else:
+        sheet = next((i for i, vp in enumerate(viewports) if 69 in vp and _int(vp[69]) == 1), None)
+        if sheet is None:
+            sheet = next((i for i, vp in enumerate(viewports) if _shows_itself(vp)), None)
+        drawn = [i for i, vp in enumerate(viewports) if i != sheet and not _int(vp.get(90, 0)) & VIEWPORT_OFF]
+    return sum(1 for i in drawn if _top_view(viewports[i]))
 
 
 def _unique(names) -> list[str]:
@@ -168,9 +229,12 @@ def scan_tags(tags, budget: Budget | None = None) -> ScanResult:
     underlay_defs: list[tuple[str, str]] = []
     image_defs: list[tuple[str, str]] = []
     aec: list[str] = []
+    sheet_viewports: dict[str, list[dict]] = {}  # sheet block (upper case) -> raw VIEWPORT groups
+    entity_viewports: list[dict] = []  # VIEWPORTs in ENTITIES, placed by owner after the pass
+    model_owner = ""  # handle of the model-space block record (owner of *Model_Space)
 
     def finish() -> None:
-        nonlocal section, block, not_drawn, ps_not_drawn
+        nonlocal section, block, not_drawn, ps_not_drawn, model_owner
         if fields is None:
             return
         if rtype == "SECTION":
@@ -192,6 +256,8 @@ def scan_tags(tags, budget: Budget | None = None) -> ScanResult:
         if rtype == "BLOCK":
             name = _decode(fields.get(2, ""))
             block = name.upper()
+            if block == MODEL_SPACE_BLOCK and 330 in fields:
+                model_owner = _decode(fields[330]).upper()
             if _int(fields.get(70, 0)) & XREF_FLAGS:
                 xref_blocks[block] = base_name(_decode(fields.get(1, ""))) or name
             return
@@ -200,6 +266,11 @@ def scan_tags(tags, budget: Budget | None = None) -> ScanResult:
             inserted.add(_decode(fields.get(2, "")).upper())
         elif rtype in REFERENCE_ENTITIES and 340 in fields:
             referenced.add(_decode(fields[340]).upper())
+        elif rtype == "VIEWPORT":
+            if section == "ENTITIES":
+                entity_viewports.append(fields)
+            elif block.startswith(PAPER_SPACE_BLOCK):
+                sheet_viewports.setdefault(block, []).append(fields)
         if rtype in NOT_COUNTED:
             return
         paper = _int(fields.get(67, 0)) == 1
@@ -246,11 +317,15 @@ def scan_tags(tags, budget: Budget | None = None) -> ScanResult:
                 wanted = _INSERT_CODES
             elif rtype in REFERENCE_ENTITIES:
                 wanted = _REFERENCE_CODES
+            elif rtype == "VIEWPORT":
+                wanted = _VIEWPORT_CODES
         elif section == "ENTITIES":
             if rtype == "INSERT":
                 wanted = _INSERT_CODES
             elif rtype in REFERENCE_ENTITIES:
                 wanted = _REFERENCE_CODES
+            elif rtype == "VIEWPORT":
+                wanted = _VIEWPORT_CODES
         elif section == "OBJECTS" and (rtype in UNDERLAY_DEFINITIONS or rtype == "IMAGEDEF"):
             wanted = _DEFINITION_CODES
         else:
@@ -265,6 +340,13 @@ def scan_tags(tags, budget: Budget | None = None) -> ScanResult:
     result.ms_drawable = max(result.ms_entities - not_drawn - xref_inserts, 0)
     ps_xref_inserts = sum(count for name, count in ps_inserts.items() if name in xref_blocks)
     result.ps_drawable = max(result.ps_entities - ps_not_drawn - ps_xref_inserts, 0)
+    for vp in entity_viewports:  # as ezdxf places them: by owner, else by group 67
+        owner = _decode(vp.get(330, "")).upper()
+        if owner and owner != model_owner:
+            sheet_viewports.setdefault(f"OWNER:{owner}", []).append(vp)
+        elif not owner and _int(vp.get(67, 0)) == 1:
+            sheet_viewports.setdefault(PAPER_SPACE_BLOCK, []).append(vp)
+    result.layout_viewports = sum(drawn_sheet_viewports(vps) for vps in sheet_viewports.values())
     return result
 
 
@@ -307,3 +389,4 @@ def apply_to_meta(meta: dict, scan: ScanResult | None) -> None:
     meta["missing"] = (scan or ScanResult()).missing()
     meta["ms_entities"] = scan.ms_entities if scan is not None else None
     meta["ms_drawable"] = scan.ms_drawable if scan is not None else None
+    meta["layout_viewports"] = scan.layout_viewports if scan is not None else None

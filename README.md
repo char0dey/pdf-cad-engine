@@ -183,6 +183,7 @@ All keys are always present; `null` when not applicable to the command.
 | `entity_errors` | object[] \| null | DXF commands that loaded the drawing (1.5.2) — up to 10 different errors the safety net caught, the most frequent first: `{"stage": "extents" \| "render", "type": "SPLINE", "error": "ValueError: invalid order", "where": "ezdxf/acc/bspline.pyx:72 < …", "count": 38}` (`where`: the three innermost traceback frames); also on failure (exit 5) |
 | `model_blank` | bool | `dxf2pdf` (1.3) — `true` when the PDF holds only the paper-space layouts, no model page: model space has entities but none visible, or (1.4) nothing to draw at all (`page_size_mm` is then the first layout's) |
 | `viewports_restored` | int | `dxf2pdf`, `probe-dxf` (1.7.1) — paper-space viewports that had no status (group 68) and got one by id (see `--layouts`); 0 when every layout's viewports have a status; `probe-dxf --light` does not load the drawing: null |
+| `layout_viewports` | int | `dxf2pdf`, `probe-dxf` with or without `--light` (1.8.0) — sheet viewports that show model space, counted by the content scan as the renderer draws them (see «Sheet viewports»); 0 without sheets; null when the scan failed and for the PDF commands |
 | `utf8_legacy_text` | bool | DXF commands (1.7.2) — `true` when the file is a text DXF before R2007 (or without `$ACADVER`) whose non-ASCII bytes are all valid UTF-8 and was therefore read as UTF-8, not by `$DWGCODEPAGE` (see «Text encoding»); `false` otherwise; null for the PDF commands |
 | `layer_names_replaced` | int | `dxf2pdf`, `preview-dxf` (1.7.2) — layers whose PDF layer name had characters the reader could not decode, written as U+FFFD; 0 normally; null for the other commands |
 | `warnings` | string[] | all — `[]` or e.g. `"raster_fallback_unavailable"`, `"layout_skipped:<name>"` |
@@ -270,6 +271,22 @@ UTF-8 and keeps the old path (meta `utf8_legacy_text`). Whatever the encoding, a
 characters that could not be decoded gets U+FFFD for them in the PDF layer name and the drawing
 renders (meta `layer_names_replaced`). Files mixing encodings are read by `$DWGCODEPAGE` as before.
 
+**Sheet viewports** (1.8.0, `cad_engine/viewport_cull.py`). The ezdxf frontend draws all of model
+space for every viewport of a sheet and clips it to the viewport afterwards, so a drawing with
+seven sheets on parts of one plan rendered its model eight times (a 9.5 MB DXF: 78 s). The engine
+gives ezdxf a bounding-box cache of model space, filled once per drawing: an entity whose box lies
+wholly outside a viewport's window onto model space — widened by 15 % of the window's longer side —
+is not drawn for that viewport (39 s, every page the same pixel for pixel). Text gets a box that
+holds it at its largest character height around the insertion point (MTEXT with inline `\H` /
+`\W`, TEXT, attributes of block inserts): ezdxf takes the box of MTEXT from groups 42/43, which
+the browser's DWG converter writes far too small. An entity ezdxf cannot measure is never left
+out. A viewport onto the whole model still costs a full render of it. The content scan counts the
+viewports that show model space (`layout_viewports`): per sheet, as the renderer draws them —
+when some viewport has a status, those with status > 0 but the first with status 1; when none has,
+those not flagged off but the sheet viewport (id 1, else the one that looks at itself); top views
+only; a viewport in ENTITIES belongs where its owner (330) says. `CAD_ENGINE_VIEWPORT_CULL=0`
+switches the culling off (stderr says so): every viewport draws all of model space, as in 1.7.2.
+
 ## Limits and environment
 
 - 50 PDF pages, 500 000 DXF entities, default budget 90 s.
@@ -288,6 +305,8 @@ renders (meta `layer_names_replaced`). Files mixing encodings are read by `$DWGC
   3.4e38 made PyMuPDF fail (exit 5). Ordinary drawings are not touched.
 - Address space limited to 2 GB (`RLIMIT_AS`, Linux; macOS ignores it). Override with
   `CAD_ENGINE_MEMORY_MB` (0 disables).
+- `CAD_ENGINE_VIEWPORT_CULL=0` draws all of model space in every sheet viewport (1.8.0, see
+  «Sheet viewports»); anything else or unset — viewports draw only what they show.
 - BLAS/OpenMP thread pools are limited to one thread (OpenCV too: `cv2.setNumThreads(1)`).
 - ezdxf keeps a font cache in `$XDG_CACHE_HOME/ezdxf` (default `~/.cache/ezdxf`); the
   first run on a host builds it by scanning system fonts. Make sure the directory is

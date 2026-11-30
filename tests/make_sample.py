@@ -1174,6 +1174,102 @@ def build_viewport_status_dxf(out: Path, kind: str) -> Path:
     return out
 
 
+# -- engine 1.8: viewport culling (change cad-viewport-culling) ---------------------------------
+ROOM_STEP = 12.0  # model units between the rooms of `build_viewport_sheets_dxf`
+
+
+def build_viewport_sheets_dxf(out: Path, *, grid: int = 12, sheets: int = 4, mode: str = "tile",
+                              strip: bool = True, off: bool = False) -> Path:
+    """A plan of ``grid`` × ``grid`` rooms — block inserts with an attribute (lines, arcs, a circle)
+    and a two-line MTEXT label each — and ``sheets`` A3 sheets with one viewport each besides the
+    sheet viewport. ``mode``: ``tile`` — each viewport shows its own horizontal strip of the plan
+    (the PROD drawing of 2026-11-30: sheets on parts of one plan); ``full`` — each shows the whole
+    plan. ``off`` adds to the first sheet a viewport onto the whole plan whose flags say it is off.
+    ``strip`` removes the statuses (group 68), as the browser's DWG converter writes the file."""
+    import ezdxf
+
+    if mode not in ("tile", "full"):
+        raise ValueError(mode)
+    doc = ezdxf.new("R2018", setup=True)
+    room = doc.blocks.new("ROOM")
+    for i in range(12):
+        room.add_line((i * 0.9, 0), (i * 0.9, 10), dxfattribs={"layer": "WALLS"})
+        room.add_line((0, i * 0.8), (10, i * 0.8), dxfattribs={"layer": "GRID"})
+    for i in range(4):
+        room.add_arc((5, 5), 1 + i, 0, 270, dxfattribs={"layer": "DOORS"})
+    room.add_circle((2, 2), 0.5)
+    room.add_attdef("TAG", (1, 9), dxfattribs={"height": 0.6})
+    msp = doc.modelspace()
+    for gx in range(grid):
+        for gy in range(grid):
+            x, y = gx * ROOM_STEP, gy * ROOM_STEP
+            ref = msp.add_blockref("ROOM", (x, y))
+            ref.add_attrib("TAG", f"R{gx}-{gy}", (x + 1, y + 9), dxfattribs={"height": 0.6})
+            msp.add_mtext(f"Room {gx}/{gy}\\PArea {gx * gy} m2",
+                          dxfattribs={"char_height": 0.5, "insert": (x + 2, y + 6)})
+    side = grid * ROOM_STEP
+    for i in range(sheets):
+        sheet = doc.layouts.new(f"Sheet{i + 1}")
+        sheet.page_setup(size=(420, 297), margins=(10, 10, 10, 10), units="mm")
+        if mode == "full":
+            centre, view_height = (side / 2, side / 2), side
+        else:
+            centre, view_height = (side / 2, side * (i + 0.5) / sheets), side / sheets
+        sheet.add_viewport(center=(210, 148.5), size=(400, 277), view_center_point=centre,
+                           view_height=view_height)
+        if off and i == 0:
+            vp = sheet.add_viewport(center=(330, 150), size=(100, 100),
+                                    view_center_point=(side / 2, side / 2), view_height=side)
+            vp.dxf.flags = (vp.dxf.get("flags") or 0) | 0x20000
+            vp.dxf.status = 0
+    if sheets:
+        doc.layouts.delete("Layout1")  # ezdxf's default, empty sheet (the last one cannot go)
+    doc.saveas(out)
+    if strip:
+        strip_viewport_codes(out)
+    return out
+
+
+#: `build_mtext_edge_dxf`: the model-space window of the detail viewport (x0, y0, x1, y1).
+EDGE_WINDOW = (5010.0, 5010.0, 5145.0, 5110.0)  # off the grid lines (every 500)
+
+
+def build_mtext_edge_dxf(out: Path, *, strip: bool = True) -> Path:
+    """A large plan (lines over 10 000 units) and a sheet whose viewport zooms onto a 135 × 100
+    detail (`EDGE_WINDOW`). Left of the window, out of the 15 % margin, start labels that reach
+    into it: an MTEXT with an inline height ``\\H20;`` whose groups 42/43 (width / height of the
+    text) say 0.5 × 0.2, as the browser's DWG converter writes them (PROD 2026-11-30), and a
+    block insert with a long attribute. With ezdxf's own boxes and no margin both are lost."""
+    import ezdxf
+
+    doc = ezdxf.new("R2018", setup=True)
+    msp = doc.modelspace()
+    for i in range(0, 10_001, 500):
+        msp.add_line((i, 0), (i, 10_000))
+        msp.add_line((0, i), (10_000, i))
+    x0, y0, x1, y1 = EDGE_WINDOW
+    for i in range(1, 9):
+        msp.add_line((x0 + i * 15, y0 + 5), (x0 + i * 15, y1 - 5), dxfattribs={"layer": "DETAIL"})
+    label = msp.add_mtext("{\\H20;LONG ROOM LABEL}",
+                          dxfattribs={"char_height": 2.5, "insert": (x0 - 60, y0 + 80)})
+    label.dxf.rect_width = 0.5
+    label.dxf.rect_height = 0.2
+    tag = doc.blocks.new("TAG")
+    tag.add_circle((0, 0), 1)
+    tag.add_attdef("NAME", (2, 0), dxfattribs={"height": 8})
+    ref = msp.add_blockref("TAG", (x0 - 55, y0 + 30))
+    ref.add_attrib("NAME", "ATTRIBUTE REACHING IN", (x0 - 53, y0 + 30), dxfattribs={"height": 8})
+    sheet = doc.layouts.new("Detail")
+    sheet.page_setup(size=(420, 297), margins=(10, 10, 10, 10), units="mm")
+    sheet.add_viewport(center=(210, 148.5), size=(270, 200), view_center_point=((x0 + x1) / 2, (y0 + y1) / 2),
+                       view_height=y1 - y0)
+    doc.layouts.delete("Layout1")
+    doc.saveas(out)
+    if strip:
+        strip_viewport_codes(out)
+    return out
+
+
 # -- engine 1.7: fill regions and --cut (synthetic logos; no customer files) --------------------
 LOGO_W, LOGO_H = 612.0, 396.0  # pt, 8.5 x 5.5 in
 _KAPPA = 0.5522847498
