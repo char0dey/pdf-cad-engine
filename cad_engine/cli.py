@@ -110,6 +110,7 @@ def new_meta() -> dict:
         "text_as_outlines": None,
         "vector_paths": None,
         "vector_segments": None,
+        "dust_removed": None,
         "traced_pages": None,
         "recognized": None,
         "scale": None,

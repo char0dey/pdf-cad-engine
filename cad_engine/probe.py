@@ -10,9 +10,9 @@ heavy to read at all (``too_complex``, `cad_engine.complexity`). An empty drawin
 
 from __future__ import annotations
 
-from cad_engine import dxfio, entity_guard, outputs
+from cad_engine import complexity, dxfio, entity_guard, outputs
 from cad_engine.budget import Budget
-from cad_engine.complexity import check_pdf_complexity, total_cost
+from cad_engine.complexity import total_cost
 from cad_engine.dxf2pdf import check_not_empty, paper_layouts, render_modelspace, sheet_layouts
 from cad_engine.dxfio import check_dxf_signature, load_dxf
 from cad_engine.errors import EngineError, InputError
@@ -49,6 +49,10 @@ def probe_pdf(src: str, *, budget: Budget, meta: dict) -> None:
     goes to the background. They are written before the slower reads below, so a run that
     spends its budget later still reports them.
 
+    ``dust_removed`` (engine 1.9): the dot dust ``pdf2dxf`` will cut from pages over the memory limit
+    (`cad_engine.complexity.assess_pdf`), null when no page needs it; ``vector_*`` are then counted
+    without it.
+
     ``suggested_purpose`` (engine 1.7) is ``"cut"`` for a PDF that is only fills — a logo, a
     lettering in curves: at most `PROBE_PDF_PAGES` pages, none too heavy to read, at least one
     visible fill without stroke (the paper does not count), no stroke, no real text, no image;
@@ -57,8 +61,11 @@ def probe_pdf(src: str, *, budget: Budget, meta: dict) -> None:
     (a drawing costs no more than before). Written last: a run out of budget leaves it null."""
     pdf = open_pdf(src)
     meta["pages"] = pdf.page_count
-    # before any get_drawings(): past the memory limit it crashes instead of raising
-    costs = check_pdf_complexity(pdf, budget=budget)
+    # before any get_drawings(): past the memory limit it crashes instead of raising. A page over
+    # the limit only because of dot dust is counted without it, nothing is cut (engine 1.9).
+    assessment = complexity.assess_pdf(pdf, budget=budget, max_bytes=complexity.MAX_PAGE_BYTES)
+    costs = assessment.costs
+    meta["dust_removed"] = assessment.dust_removed
     total = total_cost(costs)
     meta["vector_paths"] = total.paths
     meta["vector_segments"] = total.segments
@@ -81,8 +88,10 @@ def probe_pdf(src: str, *, budget: Budget, meta: dict) -> None:
                         texts += 1
         images += len(page.get_images())
         budget.check()
-        if costs[pno].paths >= PROBE_FULL_READ_MAX_PATHS:
-            has_drawings = True  # a page this heavy draws something; reading it would take seconds
+        if costs[pno].paths >= PROBE_FULL_READ_MAX_PATHS or assessment.dust[pno]:
+            # a page this heavy draws something; reading it would take seconds (with dust: the
+            # millions of dots are still in it, the probe does not cut them)
+            has_drawings = True
             heavy = True
             continue
         if not heavy and texts == 0 and images == 0 and stroke_paths == 0:

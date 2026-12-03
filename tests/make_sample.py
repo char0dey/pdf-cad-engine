@@ -910,6 +910,54 @@ def build_dense_lines_pdf(out: Path, lines: int, *, form_calls: int = 0, noise: 
     return _raw_pdf(out, objects)
 
 
+def _dust_body(dots: int, lines: int, short: int, unit: float, seed: int) -> bytes:
+    """``dots`` zero-length strokes, ``short`` strokes 0.3 pt long on the sheet and ``lines`` lines
+    36 pt long, shuffled over an A3 page; coordinates in user units of ``unit`` points."""
+    import random
+
+    rnd = random.Random(seed)
+    kinds = [0] * dots + [1] * short + [2] * lines
+    rnd.shuffle(kinds)
+    w, h = 1190 / unit, 842 / unit
+    d_short, dx, dy = 0.3 / unit, 30 / unit, 20 / unit
+    parts = []
+    for kind in kinds:
+        x, y = rnd.uniform(0, w - dx), rnd.uniform(0, h - dy)
+        if kind == 0:
+            parts.append(b"%.2f %.2f m %.2f %.2f l S\n" % (x, y, x, y))
+        elif kind == 1:
+            parts.append(b"%.2f %.2f m %.2f %.2f l S\n" % (x, y, x + d_short, y))
+        else:
+            parts.append(b"%.2f %.2f m %.2f %.2f l S\n" % (x, y, x + dx, y + dy))
+    return b"".join(parts)
+
+
+def build_dot_dust_pdf(out: Path, *, dots: int, lines: int, short: int = 0, scale: float = 1.0,
+                       width: float = 0.24, form_calls: int = 0, extra: bytes = b"", seed: int = 11) -> Path:
+    """One A3 page drawn dot by dot like a Windows printer driver (PROD 2026-12-03, engine 1.9):
+    round caps, ``dots`` zero-length strokes, ``short`` strokes of 0.3 pt and ``lines`` real lines,
+    shuffled. ``scale`` puts the drawing under a ``cm`` of that scale (Ghostscript writes 0.229718)
+    and ``width`` is the line width on the sheet in points. ``extra`` is appended in the same user
+    space. With ``form_calls`` the strokes live in a Form XObject (with its own ``w``) drawn that
+    many times."""
+    head = b"1 J 1 j 0 G\n"
+    if scale != 1.0:
+        head += b"q %g 0 0 %g 0 0 cm\n" % (scale, scale)
+    body = b"%g w\n" % (width / scale) + _dust_body(dots, lines, short, scale, seed) + extra
+    tail = b"Q\n" if scale != 1.0 else b""
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1190 842] /Contents 4 0 R%s >>"
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"]
+    if form_calls:
+        objects.append(page % b" /Resources << /XObject << /F0 5 0 R >> >>")
+        objects.append(_stream(head + b"q /F0 Do Q\n" * form_calls + tail))
+        bbox = b"/Type /XObject /Subtype /Form /BBox [0 0 %g %g] " % (1190 / scale, 842 / scale)
+        objects.append(_stream(body, bbox))
+    else:
+        objects.append(page % b"")
+        objects.append(_stream(head + body + tail))
+    return _raw_pdf(out, objects)
+
+
 #: Paths (``get_drawings()`` entries) + segments of one generated path, per kind (engine 1.6):
 #: a glyph outline is 5 segments (curves and lines), a line is one segment.
 HEAVY_UNITS_PER_PATH = {"outlines": 1 + 5, "fills": 1 + 5, "lines": 1 + 1}
@@ -1374,6 +1422,19 @@ def logo_ops() -> bytes:
 def build_logo_pdf(out: Path, *, paper: bool = True) -> Path:
     """The 19.11 case without the customer's file: fills only (two blues), on white paper."""
     return _content_pdf(out, [(PAPER if paper else b"") + logo_ops()])
+
+
+def build_dusty_logo_pdf(out: Path, *, dots: int = 2_000) -> Path:
+    """The 19.11 logo under grey halftone dots — zero-length round-cap strokes over the letters
+    (engine 1.9: the dust a printer driver adds to a logo)."""
+    import random
+
+    rnd = random.Random(5)
+    parts = [b"0.6 G 1 J 0.24 w\n"]
+    for _ in range(dots):
+        x, y = rnd.uniform(60, 480), rnd.uniform(80, 290)
+        parts.append(b"%.2f %.2f m %.2f %.2f l S\n" % (x, y, x, y))
+    return _content_pdf(out, [PAPER + logo_ops() + b"".join(parts)])
 
 
 def build_logo_variant_pdf(out: Path, variant: str) -> Path:

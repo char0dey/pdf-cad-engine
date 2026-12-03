@@ -38,7 +38,7 @@ cad-engine ...                             # console script, same arguments
 |---------------|-------|-------------------|-------|
 | `pdf2dxf`     | PDF   | DXF (R2010, mm; `--cut`: R2000) | `--preview out.png`: PNG of the extracted geometry |
 | `dxf2pdf`     | DXF   | PDF (1 page; + layouts) | ASCII or binary DXF; damaged files are recovered |
-| `probe-pdf`   | PDF   | —                 | pages, `vector_paths` / `vector_segments` of all pages (1.6), `has_vectors` / `text_entities` on the first 5 pages, `suggested_purpose` (1.7) |
+| `probe-pdf`   | PDF   | —                 | pages, `vector_paths` / `vector_segments` of all pages (1.6; without dot dust, `dust_removed` — 1.9), `has_vectors` / `text_entities` on the first 5 pages, `suggested_purpose` (1.7) |
 | `probe-dxf`   | DXF   | —                 | `entities`, `empty` / `empty_reason`, `dxf_version`, `layers`, `layouts`, the content scan; `--light`: the scan only |
 | `preview-dxf` | DXF   | PNG               | model space, longest side 1400 px, white background |
 
@@ -104,7 +104,8 @@ Input error codes:
 - `too_many_pages` — `pdf2dxf`: more than 50 pages (checked before converting).
 - `too_complex` — `pdf2dxf`: more than 500 000 DXF entities; `pdf2dxf` and `probe-pdf` (1.3): a page
   whose paths would take more than ~1.2 GB in PyMuPDF's `get_drawings()` (estimated from the
-  operators in its content streams and forms, before reading the paths — `cad_engine/complexity.py`).
+  operators in its content streams and forms, before reading the paths — `cad_engine/complexity.py`)
+  and, since 1.9, would still take that much without its dot dust (see «Limits»).
 - `dwg_not_dxf` — the file starts with a DWG signature (`AC10xx`), checked before parsing.
 - `aec_objects`, `external_refs_only`, `empty_drawing` (1.2) — `dxf2pdf`: nothing to draw in model
   space (no entities, no extents, only underlays / images / xref inserts, or — 1.3 — entities of which
@@ -160,6 +161,7 @@ All keys are always present; `null` when not applicable to the command.
 | `has_vectors` | bool | `pdf2dxf`, `probe-pdf` |
 | `text_as_outlines` | bool | `pdf2dxf`, `probe-pdf` — no real text but vector drawings (text is glyph outlines) |
 | `vector_paths` / `vector_segments` | int | `probe-pdf` (1.6) — paths (painting operators) and segments (`l c v y re`) of all pages, forms counted once per time drawn (`cad_engine/complexity.py`). The work `pdf2dxf` does grows with their sum: the service sends a PDF whose sum is over its threshold to the background. Written before the text and drawings are read, so also present in the meta of a run that spent its budget (exit 3) |
+| `dust_removed` | int | `pdf2dxf`, `probe-pdf` (1.9) — dot dust cut (or, for the probe, to cut) from pages over the memory limit, forms times their insertions; null when no page needed it (see «Limits») |
 | `traced_pages` | int[] | `pdf2dxf` — 0-based pages traced by `--raster-fallback` (`[]` otherwise) |
 | `recognized` | object | `pdf2dxf` — `{"circles", "arcs", "hatches", "linetypes", "merged"}` counts (all 0 with the flags off): CIRCLE / ARC / HATCH entities written, entities given a DASHED/DOT linetype, entities saved by `--merge` (joined pieces + dropped duplicates) |
 | `scale` | string | `pdf2dxf` — `asis`, `1-50`, `1-100`, `1-200` |
@@ -292,6 +294,16 @@ switches the culling off (stderr says so): every viewport draws all of model spa
 - 50 PDF pages, 500 000 DXF entities, default budget 90 s.
 - A PDF page is refused (`too_complex`) when its paths would take more than ~1.2 GB in
   `get_drawings()` (~1.25 KB per path + 0.37 KB per segment, measured with PyMuPDF 1.26.7).
+- Dot dust (1.9): a page over that limit is counted again without its dust — whole paths
+  `x0 y0 m x1 y1 l S` of zero length, shorter than the line width or shorter than 0.25 mm on the
+  sheet (line width and the `cm` scale followed through `q` / `Q`; inside a form only zero length
+  and the form's own width count). Such strokes are dot hatches and shading a Windows printer driver
+  drew dot by dot (PROD 2026-12-03: 5.6 and 7.6 million paths, 80-95 % dots). If the page fits
+  without them, `pdf2dxf` cuts them from the content before `get_drawings()` and `dust_removed`
+  says how many; `probe-pdf` only counts (`vector_*` without them). Otherwise the page is refused,
+  the message adding the count without the dust. A page within the limit is never scanned, its dots
+  stay. A scan that cannot reach the limit (projected dust < half of what is needed, after 10 % of
+  the content) stops early.
 - `probe-pdf` does not read a page of 20 000 paths or more with `get_drawings()` (1.6,
   `PROBE_FULL_READ_MAX_PATHS`; ~75 µs a path, 11 s on a page of 148 000 glyph outlines): such a page
   counts as drawing something (`has_vectors`), so the probe of a heavy page stays within its budget.
